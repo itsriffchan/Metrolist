@@ -373,16 +373,42 @@ private fun albumStatistics(
     groups: List<HistoryStatGroup>,
     credits: Map<String, List<String>>,
     catalogArtistIds: Boolean,
-): List<HistoryAlbumStatistic> =
-    groups
-        .filter { !it.album.isNullOrBlank() }
-        .groupBy {
-            it.album
+): List<HistoryAlbumStatistic> {
+    val albums = groups.filter { !it.album.isNullOrBlank() }
+    val albumRoots = IntArray(albums.size) { it }
+
+    fun root(index: Int): Int {
+        var current = index
+        while (albumRoots[current] != current) {
+            albumRoots[current] = albumRoots[albumRoots[current]]
+            current = albumRoots[current]
+        }
+        return current
+    }
+
+    // Match whole known albums so guest credits cannot split them during name matching.
+    val ids = mutableMapOf<String, Int>()
+    albums.forEachIndexed { index, group ->
+        group.albumId?.takeIf(String::isNotBlank)?.let { id ->
+            albumRoots[root(index)] = root(ids.getOrPut(id) { index })
+        }
+    }
+    val names = mutableMapOf<Pair<String, String>, Int>()
+    albums.forEachIndexed { index, group ->
+        val key =
+            group.album
                 .orEmpty()
                 .trim()
-                .lowercase() to it.names(credits).joinToString(", ") { name -> name.lowercase() }
-        }.values
-        .map { plays ->
+                .lowercase() to group.names(credits).joinToString(", ") { it.lowercase() }
+        albumRoots[root(index)] = root(names.getOrPut(key) { index })
+    }
+
+    return albums
+        .withIndex()
+        .groupBy { root(it.index) }
+        .values
+        .map { entries ->
+            val plays = entries.map { it.value }
             val latest = plays.first()
             HistoryAlbumStatistic(
                 requireNotNull(latest.album),
@@ -398,6 +424,7 @@ private fun albumStatistics(
                 artistNames = latest.names(credits),
             )
         }.sortedByDescending { it.playCount }
+}
 
 // YouTube's date groups and legacy imports without measured playback do not establish an hour or a day.
 private const val PRECISE_TIME_FILTER = "AND e.remoteDateLabel IS NULL AND (e.source != 'YOUTUBE' OR e.playTimeKnown = 1)"
